@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "app_id": "rocko-flow-studio",
+  "name": "Rocko Flow Studio",
+  "version": "0.1.0",
+  "description": "Design DAG workflows and runbooks, validate and dry-run them, and compile them into Agent Rocko workflows.",
+  "tier": 2,
+  "uses_rocko_components": [],
+  "isolate_from_shared": true,
+  "python": {"version":"3.14.7","entrypoint":"src/main.py","requirements":[],"allow_source_builds":false},
+  "resources": {"gpu":false,"min_vram_mb":0,"max_timeout_seconds":300},
+  "ui": {"entrypoint":"ui/index.html"},
+  "permissions": ["data.read","data.write","workspace.write"],
+  "tools": [
+    {
+      "name": "flow_list",
+      "description": "List saved DAG flows with step and edge counts, validity, last run status and revision.",
+      "handler": "python",
+      "permissions": ["data.read"],
+      "input_schema": {"type":"object","properties":{"offset":{"type":"integer","minimum":0,"maximum":1000},"limit":{"type":"integer","minimum":1,"maximum":100}},"additionalProperties":false},
+      "output_schema": {"type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":false},"truncated":{"type":"boolean"},"current_revision":{"type":"integer"},"flows":{"type":"array","items":{"type":"object","properties":{"flow_id":{"type":"string"},"name":{"type":"string"},"description":{"type":"string"},"step_count":{"type":"integer"},"edge_count":{"type":"integer"},"revision":{"type":"integer"},"valid":{"type":"boolean"},"last_run_status":{"type":"string"},"run_count":{"type":"integer"},"updated_at":{"type":"integer"}},"additionalProperties":false},"maxItems":100},"total":{"type":"integer"},"offset":{"type":"integer"}},"additionalProperties":false,"required":["ok"]}
+    },
+    {
+      "name": "flow_create",
+      "description": "Create an empty workflow DAG with a name, description and default timeout and retry policy.",
+      "handler": "python",
+      "permissions": ["data.read","data.write"],
+      "input_schema": {"type":"object","properties":{"name":{"type":"string","maxLength":80},"description":{"type":"string","maxLength":400},"default_timeout_s":{"type":"integer","minimum":1,"maximum":86400},"default_retries":{"type":"integer","minimum":0,"maximum":5},"actor":{"type":"string","maxLength":64,"description":"Your role or name, shown to the human."}},"additionalProperties":false,"required":["name"]},
+      "output_schema": {"type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":false},"truncated":{"type":"boolean"},"current_revision":{"type":"integer"},"flow_id":{"type":"string"},"name":{"type":"string"},"revision":{"type":"integer"},"step_count":{"type":"integer"},"edge_count":{"type":"integer"}},"additionalProperties":false,"required":["ok"]}
+    },
+    {
+      "name": "flow_get",
+      "description": "Read one flow: steps, edges, validation, recent runs and revision. Page with the offsets if truncated.",
+      "handler": "python",
+      "permissions": ["data.read"],
+      "input_schema": {"type":"object","properties":{"flow_id":{"type":"string","maxLength":64,"description":"Flow id from flow_list."},"step_offset":{"type":"integer","minimum":0,"maximum":40},"edge_offset":{"type":"integer","minimum":0,"maximum":80},"run_limit":{"type":"integer","minimum":0,"maximum":20}},"additionalProperties":false,"required":["flow_id"]},
+      "output_schema": {"type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":false},"truncated":{"type":"boolean"},"current_revision":{"type":"integer"},"flow_id":{"type":"string"},"name":{"type":"string"},"description":{"type":"string"},"revision":{"type":"integer"},"default_timeout_s":{"type":"integer"},"default_retries":{"type":"integer"},"step_total":{"type":"integer"},"edge_total":{"type":"integer"},"steps":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string","maxLength":48},"type":{"type":"string","maxLength":64,"enum":["rocko_app_tool","transform","branch","gate","parallel_group","notify"]},"name":{"type":"string","maxLength":80},"config":{"type":"object","properties":{"app_id":{"type":"string","maxLength":64},"tool_name":{"type":"string","maxLength":48},"arguments_json":{"type":"string","maxLength":1000,"description":"JSON object as text."},"expression":{"type":"string","maxLength":300},"default_branch":{"type":"string","maxLength":80},"approver":{"type":"string","maxLength":64},"criteria":{"type":"string","maxLength":300},"channel":{"type":"string","maxLength":64},"message":{"type":"string","maxLength":300},"inputs":{"type":"array","items":{"type":"string","maxLength":48},"maxItems":12},"estimate_s":{"type":"integer","minimum":0,"maximum":86400}},"additionalProperties":false},"retry_count":{"type":"integer"},"timeout_s":{"type":"integer"},"x":{"type":"integer"},"y":{"type":"integer"}},"additionalProperties":false},"maxItems":40},"edges":{"type":"array","items":{"type":"object","properties":{"from_step":{"type":"string","maxLength":48},"to_step":{"type":"string","maxLength":48},"condition":{"type":"string","maxLength":80}},"additionalProperties":false},"maxItems":80},"validation":{"type":"object","properties":{"valid":{"type":"boolean"},"error_count":{"type":"integer"},"warning_count":{"type":"integer"},"issues":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string","maxLength":64,"enum":["error","warning"]},"code":{"type":"string"},"message":{"type":"string"},"step_id":{"type":"string","maxLength":48}},"additionalProperties":false},"maxItems":60},"waves":{"type":"array","items":{"type":"array","items":{"type":"string","maxLength":48},"maxItems":40},"maxItems":40},"critical_path":{"type":"array","items":{"type":"string","maxLength":48},"maxItems":40},"critical_path_ms":{"type":"integer"},"depth":{"type":"integer"},"width":{"type":"integer"}},"additionalProperties":false},"recent_runs":{"type":"array","items":{"type":"object","properties":{"run_id":{"type":"string"},"mode":{"type":"string"},"status":{"type":"string"},"flow_revision":{"type":"integer"},"duration_ms":{"type":"integer"},"serial_ms":{"type":"integer"},"note":{"type":"string"},"actor":{"type":"string"},"created_at":{"type":"integer"},"step_count":{"type":"integer"}},"additionalProperties":false},"maxItems":20}},"additionalProperties":false,"required":["ok"]}
+    },
+    {
+      "name": "step_manage",
+      "description": "Add, update, move or delete a typed DAG step. Config keys merge; an empty value removes a key.",
+      "handler": "python",
+      "permissions": ["data.read","data.write"],
+      "input_schema": {"type":"object","properties":{"flow_id":{"type":"string","maxLength":64,"description":"Flow id from flow_list."},"action":{"type":"string","maxLength":64,"enum":["add","update","move","delete"]},"step_id":{"type":"string","maxLength":48},"type":{"type":"string","maxLength":64,"enum":["rocko_app_tool","transform","branch","gate","parallel_group","notify"]},"name":{"type":"string","maxLength":80},"config":{"type":"object","properties":{"app_id":{"type":"string","maxLength":64},"tool_name":{"type":"string","maxLength":48},"arguments_json":{"type":"string","maxLength":1000,"description":"JSON object as text."},"expression":{"type":"string","maxLength":300},"default_branch":{"type":"string","maxLength":80},"approver":{"type":"string","maxLength":64},"criteria":{"type":"string","maxLength":300},"channel":{"type":"string","maxLength":64},"message":{"type":"string","maxLength":300},"inputs":{"type":"array","items":{"type":"string","maxLength":48},"maxItems":12},"estimate_s":{"type":"integer","minimum":0,"maximum":86400}},"additionalProperties":false},"retry_count":{"type":"integer","minimum":0,"maximum":5},"timeout_s":{"type":"integer","minimum":1,"maximum":86400},"x":{"type":"integer","minimum":0,"maximum":4000},"y":{"type":"integer","minimum":0,"maximum":4000},"expected_revision":{"type":"integer","minimum":1,"description":"Flow revision you last read; stale values are rejected."},"actor":{"type":"string","maxLength":64,"description":"Your role or name, shown to the human."}},"additionalProperties":false,"required":["flow_id","action"]},
+      "output_schema": {"type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":false},"truncated":{"type":"boolean"},"current_revision":{"type":"integer"},"flow_id":{"type":"string"},"step_id":{"type":"string"},"action":{"type":"string"},"revision":{"type":"integer"},"step_count":{"type":"integer"},"edge_count":{"type":"integer"}},"additionalProperties":false,"required":["ok"]}
+    },
+    {
+      "name": "edge_connect",
+      "description": "Add or remove a dependency edge (from_step runs before to_step). Cycles are refused by default.",
+      "handler": "python",
+      "permissions": ["data.read","data.write"],
+      "input_schema": {"type":"object","properties":{"flow_id":{"type":"string","maxLength":64,"description":"Flow id from flow_list."},"action":{"type":"string","maxLength":64,"enum":["add","remove"]},"from_step":{"type":"string","maxLength":48},"to_step":{"type":"string","maxLength":48},"condition":{"type":"string","maxLength":80,"description":"Branch label; used by branch steps."},"allow_cycle":{"type":"boolean","description":"Add anyway and return a warning."},"expected_revision":{"type":"integer","minimum":1,"description":"Flow revision you last read; stale values are rejected."},"actor":{"type":"string","maxLength":64,"description":"Your role or name, shown to the human."}},"additionalProperties":false,"required":["flow_id","action","from_step","to_step"]},
+      "output_schema": {"type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":false},"truncated":{"type":"boolean"},"current_revision":{"type":"integer"},"flow_id":{"type":"string"},"action":{"type":"string"},"revision":{"type":"integer"},"edge_count":{"type":"integer"},"warning":{"type":"string"}},"additionalProperties":false,"required":["ok"]}
+    },
+    {
+      "name": "flow_validate",
+      "description": "Validate a flow: cycles, unreachable and orphan steps, input refs, critical path and parallel width.",
+      "handler": "python",
+      "permissions": ["data.read"],
+      "input_schema": {"type":"object","properties":{"flow_id":{"type":"string","maxLength":64,"description":"Flow id from flow_list."}},"additionalProperties":false,"required":["flow_id"]},
+      "output_schema": {"type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":false},"truncated":{"type":"boolean"},"current_revision":{"type":"integer"},"flow_id":{"type":"string"},"revision":{"type":"integer"},"valid":{"type":"boolean"},"error_count":{"type":"integer"},"warning_count":{"type":"integer"},"issues":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string","maxLength":64,"enum":["error","warning"]},"code":{"type":"string"},"message":{"type":"string"},"step_id":{"type":"string","maxLength":48}},"additionalProperties":false},"maxItems":60},"waves":{"type":"array","items":{"type":"object","properties":{"wave":{"type":"integer"},"step_ids":{"type":"array","items":{"type":"string","maxLength":48},"maxItems":40}},"additionalProperties":false},"maxItems":40},"critical_path":{"type":"array","items":{"type":"string","maxLength":48},"maxItems":40},"critical_path_ms":{"type":"integer"},"depth":{"type":"integer"},"width":{"type":"integer"}},"additionalProperties":false,"required":["ok"]}
+    },
+    {
+      "name": "dry_run_simulate",
+      "description": "Simulate a flow deterministically (executes nothing) and save the receipt as a run.",
+      "handler": "python",
+      "permissions": ["data.read","data.write"],
+      "input_schema": {"type":"object","properties":{"flow_id":{"type":"string","maxLength":64,"description":"Flow id from flow_list."},"branch_choices":{"type":"array","items":{"type":"object","properties":{"step_id":{"type":"string","maxLength":48},"choice":{"type":"string","maxLength":80}},"additionalProperties":false,"required":["step_id","choice"]},"maxItems":40},"fail_steps":{"type":"array","items":{"type":"string","maxLength":48},"maxItems":40},"expected_revision":{"type":"integer","minimum":1,"description":"Flow revision you last read; stale values are rejected."},"actor":{"type":"string","maxLength":64,"description":"Your role or name, shown to the human."}},"additionalProperties":false,"required":["flow_id"]},
+      "output_schema": {"type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":false},"truncated":{"type":"boolean"},"current_revision":{"type":"integer"},"flow_id":{"type":"string"},"run_id":{"type":"string"},"revision":{"type":"integer"},"simulated":{"type":"boolean"},"status":{"type":"string"},"steps":{"type":"array","items":{"type":"object","properties":{"step_id":{"type":"string","maxLength":48},"name":{"type":"string"},"type":{"type":"string"},"status":{"type":"string","maxLength":64,"enum":["passed","failed","timeout","skipped","blocked"]},"wave":{"type":"integer"},"start_ms":{"type":"integer"},"end_ms":{"type":"integer"},"duration_ms":{"type":"integer"},"attempts":{"type":"integer"},"output":{"type":"string"}},"additionalProperties":false},"maxItems":40},"waves":{"type":"array","items":{"type":"object","properties":{"wave":{"type":"integer"},"step_ids":{"type":"array","items":{"type":"string","maxLength":48},"maxItems":40}},"additionalProperties":false},"maxItems":40},"wall_clock_ms":{"type":"integer"},"serial_ms":{"type":"integer"}},"additionalProperties":false,"required":["ok"]}
+    },
+    {
+      "name": "template_apply",
+      "description": "Create a new flow from a built-in template.",
+      "handler": "python",
+      "permissions": ["data.read","data.write"],
+      "input_schema": {"type":"object","properties":{"template_id":{"type":"string","maxLength":64,"enum":["ci_release_pipeline","media_production_pipeline","research_digest","nightly_qa_sweep"]},"name":{"type":"string","maxLength":80},"actor":{"type":"string","maxLength":64,"description":"Your role or name, shown to the human."}},"additionalProperties":false,"required":["template_id"]},
+      "output_schema": {"type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":false},"truncated":{"type":"boolean"},"current_revision":{"type":"integer"},"template_id":{"type":"string"},"flow_id":{"type":"string"},"name":{"type":"string"},"revision":{"type":"integer"},"step_count":{"type":"integer"},"edge_count":{"type":"integer"}},"additionalProperties":false,"required":["ok"]}
+    },
+    {
+      "name": "run_record",
+      "description": "Record a real or simulated run receipt with per-step status and duration_ms.",
+      "handler": "python",
+      "permissions": ["data.read","data.write"],
+      "input_schema": {"type":"object","properties":{"flow_id":{"type":"string","maxLength":64,"description":"Flow id from flow_list."},"status":{"type":"string","maxLength":64,"enum":["passed","failed","cancelled","partial"]},"mode":{"type":"string","maxLength":64,"enum":["real","simulated"]},"steps":{"type":"array","items":{"type":"object","properties":{"step_id":{"type":"string","maxLength":48},"status":{"type":"string","maxLength":64,"enum":["passed","failed","timeout","skipped","blocked"]},"duration_ms":{"type":"integer","minimum":0,"maximum":86400000},"note":{"type":"string","maxLength":200}},"additionalProperties":false,"required":["step_id","status"]},"maxItems":40},"duration_ms":{"type":"integer","minimum":0,"maximum":604800000},"note":{"type":"string","maxLength":300},"expected_revision":{"type":"integer","minimum":1,"description":"Flow revision you last read; stale values are rejected."},"actor":{"type":"string","maxLength":64,"description":"Your role or name, shown to the human."}},"additionalProperties":false,"required":["flow_id","status","steps"]},
+      "output_schema": {"type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":false},"truncated":{"type":"boolean"},"current_revision":{"type":"integer"},"flow_id":{"type":"string"},"run_id":{"type":"string"},"status":{"type":"string"},"duration_ms":{"type":"integer"},"revision":{"type":"integer"}},"additionalProperties":false,"required":["ok"]}
+    },
+    {
+      "name": "run_list",
+      "description": "Page through a flow's run history with pass and fail metrics. Pass run_id for step receipts.",
+      "handler": "python",
+      "permissions": ["data.read"],
+      "input_schema": {"type":"object","properties":{"flow_id":{"type":"string","maxLength":64,"description":"Flow id from flow_list."},"offset":{"type":"integer","minimum":0,"maximum":1000},"limit":{"type":"integer","minimum":1,"maximum":50},"status":{"type":"string","maxLength":64,"enum":["passed","failed","cancelled","partial"]},"run_id":{"type":"string","maxLength":64}},"additionalProperties":false,"required":["flow_id"]},
+      "output_schema": {"type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":false},"truncated":{"type":"boolean"},"current_revision":{"type":"integer"},"flow_id":{"type":"string"},"runs":{"type":"array","items":{"type":"object","properties":{"run_id":{"type":"string"},"mode":{"type":"string"},"status":{"type":"string"},"flow_revision":{"type":"integer"},"duration_ms":{"type":"integer"},"serial_ms":{"type":"integer"},"note":{"type":"string"},"actor":{"type":"string"},"created_at":{"type":"integer"},"step_count":{"type":"integer"}},"additionalProperties":false},"maxItems":50},"total":{"type":"integer"},"offset":{"type":"integer"},"run_steps":{"type":"array","items":{"type":"object","properties":{"step_id":{"type":"string","maxLength":48},"status":{"type":"string"},"duration_ms":{"type":"integer"},"note":{"type":"string"}},"additionalProperties":false},"maxItems":40},"metrics":{"type":"object","properties":{"run_count":{"type":"integer"},"passed":{"type":"integer"},"failed":{"type":"integer"},"pass_rate":{"type":"number"},"avg_duration_ms":{"type":"integer"}},"additionalProperties":false}},"additionalProperties":false,"required":["ok"]}
+    },
+    {
+      "name": "rocko_workflow_export",
+      "description": "Compile a valid flow into an Agent Rocko create_workflow spec with independent reviewers.",
+      "handler": "python",
+      "permissions": ["data.read"],
+      "input_schema": {"type":"object","properties":{"flow_id":{"type":"string","maxLength":64,"description":"Flow id from flow_list."},"owner_capsule_id":{"type":"string","maxLength":192},"worker_capsule_id":{"type":"string","maxLength":192},"reviewer_capsule_id":{"type":"string","maxLength":192},"review_mode":{"type":"string","maxLength":64,"enum":["final","per_step"]},"max_output_tokens":{"type":"integer","minimum":256,"maximum":49152}},"additionalProperties":false,"required":["flow_id"]},
+      "output_schema": {"type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":false},"truncated":{"type":"boolean"},"current_revision":{"type":"integer"},"flow_id":{"type":"string"},"revision":{"type":"integer"},"ready_to_submit":{"type":"boolean"},"workload_count":{"type":"integer"},"warnings":{"type":"array","items":{"type":"string"},"maxItems":12},"placeholders":{"type":"array","items":{"type":"string"},"maxItems":3},"spec":{"type":"object","properties":{"workflow_id":{"type":"string"},"owner_capsule_id":{"type":"string"},"command_id":{"type":"string"},"policy":{"type":"object","properties":{"max_workers":{"type":"integer"},"deadline_seconds":{"type":"integer"},"max_repair_rounds":{"type":"integer"}},"additionalProperties":false},"workloads":{"type":"array","items":{"type":"object","properties":{"workload_id":{"type":"string"},"capsule_id":{"type":"string"},"role":{"type":"string","maxLength":64,"enum":["worker","reviewer"]},"prompt":{"type":"string"},"depends_on":{"type":"array","items":{"type":"string"},"maxItems":64},"max_output_tokens":{"type":"integer"},"routing_phase":{"type":"string"},"task_budget_seconds":{"type":"integer"}},"additionalProperties":false},"maxItems":64}},"additionalProperties":false}},"additionalProperties":false,"required":["ok"]}
+    },
+    {
+      "name": "export_mermaid",
+      "description": "Render a Mermaid flowchart and optionally save it under data/exports or a workspace folder (never C:).",
+      "handler": "python",
+      "permissions": ["data.read","workspace.write"],
+      "input_schema": {"type":"object","properties":{"flow_id":{"type":"string","maxLength":64,"description":"Flow id from flow_list."},"direction":{"type":"string","maxLength":64,"enum":["LR","TB"]},"write_file":{"type":"boolean"},"file_path":{"type":"string","maxLength":200,"description":"Relative .mmd or .md path."},"workspace_dir":{"type":"string","maxLength":400,"description":"Existing absolute folder outside C:."},"overwrite":{"type":"boolean"}},"additionalProperties":false,"required":["flow_id"]},
+      "output_schema": {"type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":false},"truncated":{"type":"boolean"},"current_revision":{"type":"integer"},"flow_id":{"type":"string"},"revision":{"type":"integer"},"mermaid":{"type":"string"},"written":{"type":"boolean"},"path":{"type":"string"}},"additionalProperties":false,"required":["ok"]}
+    },
+    {
+      "name": "session_state",
+      "description": "Read or update the shared Canvas and agent session: active flow, selected step and activity.",
+      "handler": "python",
+      "permissions": ["data.read","data.write"],
+      "input_schema": {"type":"object","properties":{"action":{"type":"string","maxLength":64,"enum":["get","update","clear_activity"]},"expected_revision":{"type":"integer","minimum":1},"active_flow_id":{"type":"string","maxLength":64},"selected_step_id":{"type":"string","maxLength":48},"actor":{"type":"string","maxLength":64,"description":"Your role or name, shown to the human."}},"additionalProperties":false},
+      "output_schema": {"type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":false},"truncated":{"type":"boolean"},"current_revision":{"type":"integer"},"revision":{"type":"integer"},"active_id":{"type":"string"},"active_flow_id":{"type":"string"},"selected_step_id":{"type":"string"},"actor":{"type":"string"},"activity":{"type":"array","items":{"type":"object","properties":{"at":{"type":"integer"},"actor":{"type":"string"},"tool":{"type":"string"},"summary":{"type":"string"},"flow_id":{"type":"string"}},"additionalProperties":false},"maxItems":30}},"additionalProperties":false,"required":["ok"]}
+    },
+    {
+      "name": "preflight",
+      "description": "Check storage, built-in templates and the validation and simulation engine.",
+      "handler": "python",
+      "permissions": ["data.read"],
+      "input_schema": {"type":"object","properties":{},"additionalProperties":false},
+      "output_schema": {"type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":false},"truncated":{"type":"boolean"},"current_revision":{"type":"integer"},"ready":{"type":"boolean"},"storage_ok":{"type":"boolean"},"journal_mode":{"type":"string"},"templates_ok":{"type":"boolean"},"engine_ok":{"type":"boolean"},"templates":{"type":"array","items":{"type":"string"},"maxItems":12},"flow_count":{"type":"integer"},"data_dir":{"type":"string"},"version":{"type":"string"}},"additionalProperties":false,"required":["ok"]}
+    }
+  ],
+  "source": {"kind":"local"}
+}
