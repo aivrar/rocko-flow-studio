@@ -94,7 +94,7 @@ def walk(schema, depth=0):
 
 def test_manifest_contract():
     assert (ROOT / "rocko-app.json").stat().st_size < 65_536
-    assert MANIFEST["app_id"] == "rocko-flow-studio" and MANIFEST["version"] == "0.1.0"
+    assert MANIFEST["app_id"] == "rocko-flow-studio" and MANIFEST["version"] == "0.1.1"
     assert MANIFEST["tier"] == 2 and MANIFEST["isolate_from_shared"] is True
     assert MANIFEST["uses_rocko_components"] == []
     assert MANIFEST["python"] == {"version": "3.14.7", "entrypoint": "src/main.py",
@@ -351,12 +351,16 @@ def test_export_mermaid_writes_safely(call, data_dir):
     assert Path(saved["path"]).parent == data_dir / "exports"
     bad(call("export_mermaid", flow_id=SEED_FLOW_ID, write_file=True), "path.exists")
     ok(call("export_mermaid", flow_id=SEED_FLOW_ID, write_file=True, overwrite=True))
-    workspace = data_dir / "ws"
-    workspace.mkdir()
-    doc = ok(call("export_mermaid", flow_id=SEED_FLOW_ID, write_file=True,
-                  workspace_dir=str(workspace), file_path="docs/flow.md"))
+    doc = ok(call("export_mermaid", flow_id=SEED_FLOW_ID, write_file=True, file_path="docs/flow.md"))
+    assert Path(doc["path"]).resolve().is_relative_to((data_dir / "exports").resolve())
     assert Path(doc["path"]).read_text(encoding="utf-8").startswith("```mermaid")
-    assert not list(workspace.rglob("*.tmp"))
+    assert not list((data_dir / "exports").rglob("*.tmp"))
+    # External workspace_dir escape is rejected at both schema and validation layers.
+    outside = data_dir / "outside"
+    outside.mkdir()
+    bad(call("export_mermaid", flow_id=SEED_FLOW_ID, write_file=True,
+             workspace_dir=str(outside), file_path="escape.md"), "request.invalid_arguments")
+    assert not list(outside.iterdir())
 
 
 @pytest.mark.parametrize("file_path", [
@@ -372,25 +376,32 @@ def test_export_workspace_is_confined(data_dir, workspace):
     with pytest.raises(AppError) as caught:
         resolve_export_path(data_dir, "flow.mmd", workspace)
     assert caught.value.code == "path.denied"
+    outside = data_dir / "any_external"
+    outside.mkdir(exist_ok=True)
+    with pytest.raises(AppError) as caught_ext:
+        resolve_export_path(data_dir, "flow.mmd", str(outside))
+    assert caught_ext.value.code == "path.denied"
 
 
 def test_export_symlink_escape_is_refused(data_dir):
     outside = data_dir / "outside"
-    workspace = data_dir / "ws"
+    exports = data_dir / "exports"
     outside.mkdir()
-    workspace.mkdir()
+    exports.mkdir()
     try:
-        os.symlink(outside, workspace / "link", target_is_directory=True)
+        os.symlink(outside, exports / "link", target_is_directory=True)
     except OSError:
         if os.name != "nt":
             raise
         # Windows junctions exercise the same escape without symlink privilege.
         subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                        "New-Item -ItemType Junction -Path ws/link -Target (Resolve-Path outside).Path"],
+                        "New-Item -ItemType Junction -Path exports/link -Target (Resolve-Path outside).Path"],
                        cwd=data_dir, check=True, capture_output=True, env=child_env(data_dir))
     with pytest.raises(AppError):
-        resolve_export_path(data_dir, "link/flow.mmd", str(workspace))
-    (workspace / "link").rename(data_dir / "exports")
+        resolve_export_path(data_dir, "link/flow.mmd")
+    (exports / "link").rename(data_dir / "linked_exports")
+    exports.rmdir()
+    (data_dir / "linked_exports").rename(exports)
     with pytest.raises(AppError):
         resolve_export_path(data_dir, "flow.md")
     assert not list(outside.iterdir())
@@ -430,7 +441,7 @@ def test_activity_is_bounded(call, data_dir):
 
 def test_preflight(call):
     result = ok(call("preflight"))
-    assert result["ready"] and result["journal_mode"] == "wal" and result["version"] == "0.1.0"
+    assert result["ready"] and result["journal_mode"] == "wal" and result["version"] == "0.1.1"
     assert result["templates"] == sorted(TEMPLATES)
 
 
@@ -625,6 +636,57 @@ def test_no_secret_shaped_strings():
     for path in ROOT.rglob("*"):
         if path.is_file() and not skip & set(path.relative_to(ROOT).parts):
             assert not pattern.search(path.read_text(encoding="utf-8", errors="ignore")), path
+
+
+def test_host_app_state_revision_bumped_on_content_writes_only(data_dir):
+    db = data_dir / "app.sqlite3"
+    con = sqlite3.connect(db)
+    try:
+        con.execute(
+            "CREATE TABLE app_state (id INTEGER PRIMARY KEY, state_json TEXT NOT NULL, "
+            "state_revision INTEGER NOT NULL DEFAULT 1, updated_at_ns INTEGER NOT NULL DEFAULT 0)"
+        )
+        con.execute("INSERT INTO app_state (id, state_json, state_revision, updated_at_ns) VALUES (1, '{}', 1, 0)")
+        con.commit()
+    finally:
+        con.close()
+
+    def host_rev():
+        c = sqlite3.connect(db)
+        try:
+            return c.execute("SELECT state_revision FROM app_state WHERE id = 1").fetchone()[0]
+        finally:
+            c.close()
+
+    # session_state update MUST NOT bump app_state.state_revision.
+    ok(invoke("session_state", {"action": "update", "selected_step_id": "build"}, data_dir=data_dir))
+    assert host_rev() == 1
+
+    # Content writes MUST bump app_state.state_revision.
+    created = ok(invoke("flow_create", {"name": "RevTest"}, data_dir=data_dir))
+    assert host_rev() == 2
+    ok(invoke("step_manage", {"flow_id": created["flow_id"], "action": "add", "type": "transform", "name": "S1"}, data_dir=data_dir))
+    assert host_rev() == 3
+
+
+def test_ui_ux_and_responsive_regressions():
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    # add-type defaults to transform (valid immediately with just a step name).
+    select_match = re.search(r'<select id="add-type">(.*?)</select>', html, re.S)
+    assert select_match
+    first_opt = re.search(r'<option[^>]*value="([^"]+)"', select_match.group(1))
+    assert first_opt and first_opt.group(1) == "transform"
+
+    app_js = (UI / "app.js").read_text(encoding="utf-8")
+    # mutate() reads state.flow.revision inside run(), not at queue time.
+    mutate_fn = re.search(r"function mutate\(tool, args\)\s*\{(.*?)\n\}", app_js, re.S)
+    assert mutate_fn and "const expected_revision = state.flow.revision" in mutate_fn.group(1)
+    assert "const { flow_id, revision } = state.flow" not in mutate_fn.group(1)
+    # addStepDialog prefills app_id/tool_name when rocko_app_tool is selected.
+    assert "type === 'rocko_app_tool'" in app_js and "app_id:" in app_js and "tool_name:" in app_js
+
+    css = (UI / "styles.css").read_text(encoding="utf-8")
+    assert "@media (max-width: 960px)" in css and "@media (max-width: 1180px)" not in css
 
 
 def test_exact_host_db_and_context_errors(data_dir):

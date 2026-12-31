@@ -83,7 +83,7 @@ Someone else (often the human) changed it first. The host forwards only the erro
 
 ## Exporting files
 
-`export_mermaid` writes to `<data_dir>/exports/`, or to an existing `workspace_dir` you name. `file_path` is relative and ends in `.mmd` or `.md`. C:, network shares, `..`, `.git` and symlinks or junctions are refused. When the preview exceeds the response limit, `truncated` is true and `mermaid` is empty. Save the full diagram with `write_file: true`. Existing files need `overwrite: true`. If the app itself is installed on C:, pass a `workspace_dir` on another drive.
+`export_mermaid` writes strictly inside `<data_dir>/exports/`. `file_path` is relative and ends in `.mmd` or `.md`. External `workspace_dir` paths, C:, network shares, `..`, `.git` and symlinks or junctions are refused. When the preview exceeds the response limit, `truncated` is true and `mermaid` is empty. Save the full diagram with `write_file: true`. Existing files need `overwrite: true`.
 
 ## Distilled engineering lessons
 

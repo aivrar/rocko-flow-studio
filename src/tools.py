@@ -401,8 +401,7 @@ def export_mermaid(store, args):
     written, path = False, ""
     if args.get("write_file", False):
         default = f"{flow['id']}.mmd"
-        target = resolve_export_path(store.data_dir, args.get("file_path", default),
-                                     args.get("workspace_dir", ""))
+        target = resolve_export_path(store.data_dir, args.get("file_path", default))
         if target.exists() and not args.get("overwrite", False):
             raise AppError("path.exists", "That file already exists. Pass overwrite: true to replace it.")
         body = f"```mermaid\n{text}```\n" if target.suffix.lower() == ".md" else text

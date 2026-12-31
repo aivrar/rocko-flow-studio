@@ -2,7 +2,7 @@
   "schema_version": 1,
   "app_id": "rocko-flow-studio",
   "name": "Rocko Flow Studio",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Design DAG workflows and runbooks, validate and dry-run them, and compile them into Agent Rocko workflows.",
   "tier": 2,
   "uses_rocko_components": [],
@@ -102,10 +102,10 @@
     },
     {
       "name": "export_mermaid",
-      "description": "Render a Mermaid flowchart and optionally save it under data/exports or a workspace folder (never C:).",
+      "description": "Render a Mermaid flowchart and optionally save it under data/exports (never C:).",
       "handler": "python",
       "permissions": ["data.read","workspace.write"],
-      "input_schema": {"type":"object","properties":{"flow_id":{"type":"string","maxLength":64,"description":"Flow id from flow_list."},"direction":{"type":"string","maxLength":64,"enum":["LR","TB"]},"write_file":{"type":"boolean"},"file_path":{"type":"string","maxLength":200,"description":"Relative .mmd or .md path."},"workspace_dir":{"type":"string","maxLength":400,"description":"Existing absolute folder outside C:."},"overwrite":{"type":"boolean"}},"additionalProperties":false,"required":["flow_id"]},
+      "input_schema": {"type":"object","properties":{"flow_id":{"type":"string","maxLength":64,"description":"Flow id from flow_list."},"direction":{"type":"string","maxLength":64,"enum":["LR","TB"]},"write_file":{"type":"boolean"},"file_path":{"type":"string","maxLength":200,"description":"Relative .mmd or .md path."},"overwrite":{"type":"boolean"}},"additionalProperties":false,"required":["flow_id"]},
       "output_schema": {"type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"}},"additionalProperties":false},"truncated":{"type":"boolean"},"current_revision":{"type":"integer"},"flow_id":{"type":"string"},"revision":{"type":"integer"},"mermaid":{"type":"string"},"written":{"type":"boolean"},"path":{"type":"string"}},"additionalProperties":false,"required":["ok"]}
     },
     {

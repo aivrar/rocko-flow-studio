@@ -63,14 +63,16 @@ async function fail(error) {
   showBanner(error?.message || 'Something went wrong.', { error: true, action: () => { hideBanner(); refresh(); }, label: 'Reload' });
 }
 
-/** Run a flow mutation guarded by the revision currently on screen. */
+/** Run a flow mutation guarded by the live revision when the mutation executes. */
 let chain = Promise.resolve();
 function mutate(tool, args) {
-  const { flow_id, revision } = state.flow;
+  const flow_id = state.flow?.flow_id;
+  if (!flow_id) return Promise.resolve(null);
   const run = async () => {
     if (state.flow?.flow_id !== flow_id) return null;
+    const expected_revision = state.flow.revision;
     try {
-      const result = await call(tool, { flow_id, expected_revision: revision, actor: 'human', ...args });
+      const result = await call(tool, { flow_id, expected_revision, actor: 'human', ...args });
       if (state.flow?.flow_id !== flow_id) return null;
       state.trace = null;
       hideBanner();
@@ -353,8 +355,10 @@ async function saveStep(id) {
   return saved;
 }
 
-async function addStep(type, name) {
-  const result = await mutate('step_manage', { action: 'add', type, name });
+async function addStep(type, name, config) {
+  const args = { action: 'add', type, name };
+  if (config && Object.keys(config).length) args.config = config;
+  const result = await mutate('step_manage', args);
   if (result) selectStep(result.step_id);
 }
 
@@ -398,6 +402,26 @@ function newFlowDialog() {
 
 function addStepDialog(type = $('add-type').value) {
   if (!state.flow) return newFlowDialog();
+  if (type === 'rocko_app_tool') {
+    const appId = h('input', { maxlength: 64, placeholder: 'e.g. rocko-api-studio' });
+    appId.value = 'rocko-api-studio';
+    const toolName = h('input', { maxlength: 48, placeholder: 'e.g. preflight' });
+    toolName.value = 'preflight';
+    return namePrompt(
+      `Add ${TYPE_LABEL[type].toLowerCase()} step`,
+      'Step name',
+      '',
+      'Add step',
+      (name) => addStep(type, name, {
+        app_id: appId.value.trim() || 'rocko-api-studio',
+        tool_name: toolName.value.trim() || 'preflight',
+      }),
+      [
+        h('label', { class: 'field' }, 'App id', appId),
+        h('label', { class: 'field' }, 'Tool name', toolName),
+      ],
+    );
+  }
   return namePrompt(`Add ${TYPE_LABEL[type].toLowerCase()} step`, 'Step name', '', 'Add step', (name) => addStep(type, name));
 }
 

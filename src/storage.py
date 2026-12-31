@@ -232,8 +232,21 @@ class Store:
             (json.dumps(session, ensure_ascii=False),),
         )
 
+    def _bump_host_state_revision(self, con) -> None:
+        cols = {row[1] for row in con.execute("PRAGMA table_info(app_state)")}
+        if "state_revision" not in cols:
+            return
+        where = " WHERE id = 1" if "id" in cols else ""
+        if "updated_at_ns" in cols:
+            con.execute(
+                f"UPDATE app_state SET state_revision = state_revision + 1, updated_at_ns = ?{where}",
+                (time.time_ns(),),
+            )
+        else:
+            con.execute(f"UPDATE app_state SET state_revision = state_revision + 1{where}")
+
     def log(self, con, actor: str, tool: str, summary: str, flow_id: str = "") -> None:
-        """Record activity and bump the session revision so the Canvas notices."""
+        """Record activity and bump the session and host revisions so the Canvas notices."""
         con.execute(
             "INSERT INTO fs_activity(at, actor, tool, summary, flow_id) VALUES (?,?,?,?,?)",
             (now_ms(), actor, tool, summary[:200], flow_id),
@@ -247,6 +260,7 @@ class Store:
         session["revision"] += 1
         session["actor"] = actor
         self.save_session(con, session)
+        self._bump_host_state_revision(con)
 
     def activity(self, con, limit: int = 30) -> list[dict]:
         rows = con.execute(

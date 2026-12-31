@@ -73,8 +73,10 @@ def _is_drive_c(text: str) -> bool:
 
 
 def resolve_export_path(data_dir: Path, file_path: str, workspace_dir: str = "") -> Path:
-    """Confine an export to <data_dir>/exports or an explicit non-C: workspace folder."""
-    if not file_path or _is_drive_c(file_path) or _is_drive_c(workspace_dir):
+    """Confine every export strictly under <data_dir>/exports (never C: or external paths)."""
+    if workspace_dir:
+        _deny("External workspace_dir exports are not allowed; exports are confined to data/exports.")
+    if not file_path or _is_drive_c(file_path):
         _deny("Exports to C:, network shares or an empty path are blocked.")
     parts = file_path.replace("\\", "/").split("/")
     if file_path.startswith(("/", "\\")) or ":" in file_path or any(p in ("", ".", "..") for p in parts):
@@ -87,12 +89,10 @@ def resolve_export_path(data_dir: Path, file_path: str, workspace_dir: str = "")
         _deny("Exports must end in .mmd or .md.")
 
     private = data_dir.resolve()
-    base = Path(workspace_dir) if workspace_dir else private / "exports"
-    if workspace_dir and (not base.is_absolute() or ".." in base.parts or not base.is_dir()):
-        _deny("workspace_dir must be an existing absolute folder.")
+    base = private / "exports"
     target = base.joinpath(*parts)
     # Check before creating any directory. A linked exports root or leaf can
-    # redirect a write even when the resolved file remains inside the workspace.
+    # redirect a write even when the resolved file remains inside data_dir.
     for path in (*reversed(target.parents), target):
         if path.is_symlink() or path.is_junction():
             _deny("Export paths cannot contain links or junctions.")
