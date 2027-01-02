@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import stat
 
 if __package__:
     from .storage import AppError
@@ -69,7 +70,14 @@ def _deny(message: str):
 
 def _is_drive_c(text: str) -> bool:
     lowered = text.replace("\\", "/").lower()
-    return lowered.startswith(("c:", "//", "/mnt/c/")) or lowered == "/mnt/c"
+    while lowered.startswith(("//?/", "//./")):
+        lowered = lowered[4:]
+    if lowered.startswith("unc/"):
+        return True
+    return (
+        lowered.startswith(("c:", "//", "/mnt/c/", "/cygdrive/c/"))
+        or lowered in ("/mnt/c", "/cygdrive/c")
+    )
 
 
 def resolve_export_path(data_dir: Path, file_path: str, workspace_dir: str = "") -> Path:
@@ -94,8 +102,13 @@ def resolve_export_path(data_dir: Path, file_path: str, workspace_dir: str = "")
     # Check before creating any directory. A linked exports root or leaf can
     # redirect a write even when the resolved file remains inside data_dir.
     for path in (*reversed(target.parents), target):
-        if path.is_symlink() or path.is_junction():
+        if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
             _deny("Export paths cannot contain links or junctions.")
+        try:
+            if stat.S_ISLNK(os.lstat(path).st_mode):
+                _deny("Export paths cannot contain links or junctions.")
+        except FileNotFoundError:
+            pass
     resolved = target.resolve()
     if _is_drive_c(str(resolved)) or _is_drive_c(str(target)):
         _deny("Exports to C: or network shares are blocked.")

@@ -6,9 +6,9 @@ import json
 import sys
 
 if __package__:
-    from .tools import TOOLS, dispatch_tool, encode, error
+    from .tools import TOOLS, dispatch_tool, encode, error, worst_case_json_bytes
 else:
-    from tools import TOOLS, dispatch_tool, encode, error
+    from tools import TOOLS, dispatch_tool, encode, error, worst_case_json_bytes
 
 MAX_HOST_RESULT_BYTES = 36_000
 MAX_STDIN_BYTES = 4 * 1024 * 1024
@@ -47,9 +47,9 @@ def _handle(obj, default_data_dir=None):
 
 
 def _emit(payload) -> None:
+    if worst_case_json_bytes(payload) > MAX_HOST_RESULT_BYTES:
+        payload = error("response.large", "Response exceeds the bridge limit.")
     raw = encode(payload)
-    if len(raw) > MAX_HOST_RESULT_BYTES:
-        raw = encode(error("response.large", "Response exceeds the bridge limit."))
     sys.stdout.buffer.write(raw + b"\n")
     sys.stdout.flush()
 

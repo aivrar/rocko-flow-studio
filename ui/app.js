@@ -11,12 +11,48 @@ const state = {
   sessionRevision: 0, activity: [], lastInvoke: 0, lastPoll: 0, busy: 0,
 };
 
+let pendingSync = false;
+let syncInFlight = false;
+let pointerDown = false;
+let mutating = 0;
+let syncSeq = 0;
+
+function isTextEditing() {
+  const el = document.activeElement;
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  if (el.tagName === 'TEXTAREA') return !el.readOnly && !el.disabled;
+  if (el.tagName === 'INPUT') {
+    const type = (el.getAttribute('type') || 'text').toLowerCase();
+    if (['checkbox', 'radio', 'range', 'button', 'submit', 'reset', 'color', 'file', 'image'].includes(type)) {
+      return false;
+    }
+    return !el.readOnly && !el.disabled;
+  }
+  return false;
+}
+
+function isSyncBlocked() {
+  return (
+    standalone ||
+    mutating > 0 ||
+    document.hidden ||
+    pointerDown ||
+    Boolean($('dialog')?.open) ||
+    (document.hasFocus() && isTextEditing())
+  );
+}
+
+function scheduleSync() {
+  if (standalone) return;
+  pendingSync = true;
+  flushSync();
+}
+
 const bridge = standalone ? null : connect(APP_ID, {
   onInit: () => hideBanner(),
   onState: () => {
-    // Our own calls also raise this event; only react to changes made by others.
-    const now = Date.now();
-    if (now - state.lastInvoke > 2500 && now - state.lastPoll > 5000) poll();
+    scheduleSync();
   },
 });
 
@@ -28,7 +64,12 @@ async function call(tool, args = {}) {
   } finally {
     state.busy -= 1;
     state.lastInvoke = Date.now();
-    if (!state.busy) delete document.body.dataset.busy;
+    if (!state.busy) {
+      delete document.body.dataset.busy;
+      if (pendingSync && !syncInFlight && !isSyncBlocked()) {
+        queueMicrotask(flushSync);
+      }
+    }
   }
 }
 
@@ -71,6 +112,7 @@ function mutate(tool, args) {
   const run = async () => {
     if (state.flow?.flow_id !== flow_id) return null;
     const expected_revision = state.flow.revision;
+    mutating += 1;
     try {
       const result = await call(tool, { flow_id, expected_revision, actor: 'human', ...args });
       if (state.flow?.flow_id !== flow_id) return null;
@@ -82,6 +124,9 @@ function mutate(tool, args) {
     } catch (error) {
       await fail(error);
       return null;
+    } finally {
+      mutating = Math.max(0, mutating - 1);
+      if (!mutating && pendingSync) scheduleSync();
     }
   };
   chain = chain.then(run, run);
@@ -101,25 +146,29 @@ async function loadList() {
 }
 
 let loadSequence = 0;
-async function loadFlow(flowId) {
+async function loadFlow(flowId, { fromSync = false } = {}) {
   const sequence = ++loadSequence;
   if (!flowId) {
     state.flow = null;
     render();
-    return;
+    return true;
   }
   const first = await call('flow_get', { flow_id: flowId, run_limit: 5 });
   // Large flows are paged; collect the rest before drawing.
   for (let page = 0; page < 40 && (first.steps.length < first.step_total || first.edges.length < first.edge_total); page += 1) {
     const more = await call('flow_get', { flow_id: flowId, step_offset: first.steps.length, edge_offset: first.edges.length, run_limit: 0 });
-    if (sequence !== loadSequence) return;
+    if (sequence !== loadSequence) return false;
     if (more.revision !== first.revision || (!more.steps.length && !more.edges.length)) {
       throw new Error('Flow changed while loading pages. Reload to see the latest version.');
     }
     first.steps.push(...more.steps);
     first.edges.push(...more.edges);
   }
-  if (sequence !== loadSequence) return;
+  if (sequence !== loadSequence) return false;
+  if (fromSync && isSyncBlocked()) {
+    pendingSync = true;
+    return false;
+  }
   const opened = state.flow?.flow_id !== flowId;
   if (opened) {
     state.trace = null;
@@ -140,9 +189,16 @@ async function loadFlow(flowId) {
     if (!first.steps.some((p) => p.id === id && p.type === 'branch') ||
         !first.edges.some((e) => e.from_step === id && e.condition === choice)) delete state.choices[id];
   }
-  if (!first.steps.some((p) => p.id === state.selected)) state.selected = '';
+  if (!first.steps.some((p) => p.id === state.selected)) {
+    state.selected = '';
+    if (state.draft) state.draft = null;
+  }
+  if (state.draft && !first.steps.some((p) => p.id === state.draft.id)) {
+    state.draft = null;
+  }
   if (opened) fitZoom();
   render();
+  return true;
 }
 
 async function openFlow(flowId, { share = true } = {}) {
@@ -175,21 +231,44 @@ function shareSelection() {
   }, 600);
 }
 
-async function poll() {
-  if (standalone || state.busy || document.hidden || state.draft || $('dialog').open || $('inspector').contains(document.activeElement)) return;
+async function flushSync() {
+  if (syncInFlight || !pendingSync || state.busy > 0 || isSyncBlocked()) return;
+  pendingSync = false;
+  syncInFlight = true;
+  const mySeq = ++syncSeq;
   state.lastPoll = Date.now();
   try {
     const session = await call('session_state', { action: 'get' });
-    if (session.revision === state.sessionRevision || state.draft || $('dialog').open) return;
+    if (mySeq !== syncSeq || isSyncBlocked()) {
+      pendingSync = true;
+      return;
+    }
+    if (session.revision === state.sessionRevision) return;
     state.activity = session.activity;
     await loadList();
-    if (state.draft || $('dialog').open) return;
-    const follow = session.actor !== 'human' && session.active_flow_id;
-    await loadFlow(follow || state.flow?.flow_id);
+    if (mySeq !== syncSeq || isSyncBlocked()) {
+      pendingSync = true;
+      return;
+    }
+    const follow = !state.draft && session.actor !== 'human' && session.active_flow_id;
+    const applied = await loadFlow(follow || state.flow?.flow_id, { fromSync: true });
+    if (!applied || mySeq !== syncSeq) {
+      pendingSync = true;
+      return;
+    }
     state.sessionRevision = session.revision;
   } catch {
     // Transient host hiccup; keep the current view.
+  } finally {
+    syncInFlight = false;
+    if (pendingSync && state.busy === 0 && !isSyncBlocked()) {
+      queueMicrotask(flushSync);
+    }
   }
+}
+
+function poll() {
+  scheduleSync();
 }
 
 async function refresh() {
@@ -458,6 +537,7 @@ function confirmDelete(id) {
       type: 'button', class: 'btn btn-danger', text: 'Delete step', onclick: () => {
         closeDialog();
         state.selected = '';
+        if (state.draft?.id === id) state.draft = null;
         mutate('step_manage', { action: 'delete', step_id: id });
       },
     }),
@@ -784,6 +864,14 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
+window.addEventListener('pointerdown', () => { pointerDown = true; }, true);
+window.addEventListener('pointerup', () => { pointerDown = false; flushSync(); }, true);
+window.addEventListener('pointercancel', () => { pointerDown = false; flushSync(); }, true);
+window.addEventListener('blur', () => { pointerDown = false; flushSync(); });
+window.addEventListener('focus', () => flushSync());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) flushSync(); });
+document.addEventListener('focusout', () => flushSync());
+$('dialog').addEventListener('close', () => flushSync());
 window.addEventListener('beforeunload', () => bridge?.disconnect());
 if (!standalone) {
   setTimeout(() => {

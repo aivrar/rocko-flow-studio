@@ -7,8 +7,10 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import sqlite3
+import stat
 import time
 import uuid
 
@@ -21,6 +23,79 @@ DB_NAME = "app.sqlite3"
 MAX_FLOWS = 100
 MAX_RUNS_PER_FLOW = 200
 MAX_ACTIVITY = 100
+PAGE_CACHE_EVICT_MIN_BYTES = 4 * 1024 * 1024
+STALE_TEMP_MAX_AGE_S = 24 * 3600
+
+HOST_APP_STATE_DDL = """CREATE TABLE IF NOT EXISTS app_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    state_json TEXT NOT NULL,
+    state_revision INTEGER NOT NULL DEFAULT 1,
+    updated_at_ns INTEGER NOT NULL,
+    last_actor_kind TEXT NOT NULL DEFAULT 'system',
+    last_actor_id TEXT NOT NULL DEFAULT 'host',
+    last_actor_label TEXT NOT NULL DEFAULT 'Host',
+    last_tool TEXT NOT NULL DEFAULT ''
+)"""
+
+HOST_APP_STATE_COLS = frozenset({
+    "id", "state_json", "state_revision", "updated_at_ns",
+    "last_actor_kind", "last_actor_id", "last_actor_label", "last_tool",
+})
+
+
+def evict_page_cache(fd_or_path, min_bytes: int = PAGE_CACHE_EVICT_MIN_BYTES) -> bool:
+    """Best-effort Linux/WSL2 page-cache eviction for files >= min_bytes (symlink-safe)."""
+    if not (hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED")):
+        return False
+    opened_fd = None
+    try:
+        if isinstance(fd_or_path, int):
+            fd = fd_or_path
+        elif hasattr(fd_or_path, "fileno"):
+            fd = fd_or_path.fileno()
+        else:
+            raw_path = os.fspath(fd_or_path)
+            if stat.S_ISLNK(os.lstat(raw_path).st_mode):
+                return False
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            opened_fd = os.open(raw_path, flags)
+            fd = opened_fd
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size < min_bytes:
+            return False
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+    finally:
+        if opened_fd is not None:
+            try:
+                os.close(opened_fd)
+            except OSError:
+                pass
+
+
+def cleanup_stale_temp_files(directory: Path, max_age_seconds: int = STALE_TEMP_MAX_AGE_S) -> int:
+    """Best-effort removal of stale non-symlink *.tmp files older than max_age_seconds."""
+    removed = 0
+    cutoff = time.time() - max_age_seconds
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if not entry.name.endswith(".tmp"):
+                    continue
+                try:
+                    st = os.lstat(entry.path)
+                    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                        continue
+                    if st.st_mtime < cutoff:
+                        os.unlink(entry.path)
+                        removed += 1
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return removed
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS fs_flows (
@@ -84,7 +159,6 @@ class Store:
         try:
             con.row_factory = sqlite3.Row
             con.execute("PRAGMA busy_timeout = 30000")
-            con.execute("PRAGMA journal_mode = WAL")
             con.execute("PRAGMA foreign_keys = ON")
             con.execute("PRAGMA temp_store = MEMORY")
         except BaseException:
@@ -116,6 +190,15 @@ class Store:
             con.close()
 
     def _init(self) -> None:
+        existed = self.path.exists() and self.path.stat().st_size > 0
+        if not existed:
+            con = self._connect()
+            try:
+                con.execute("PRAGMA journal_mode = WAL")
+            except sqlite3.Error:
+                pass
+            finally:
+                con.close()
         with self.read() as con:
             try:
                 if con.execute("SELECT 1 FROM fs_meta WHERE key = 'seeded'").fetchone():
@@ -233,17 +316,57 @@ class Store:
         )
 
     def _bump_host_state_revision(self, con) -> None:
-        cols = {row[1] for row in con.execute("PRAGMA table_info(app_state)")}
-        if "state_revision" not in cols:
-            return
-        where = " WHERE id = 1" if "id" in cols else ""
-        if "updated_at_ns" in cols:
-            con.execute(
-                f"UPDATE app_state SET state_revision = state_revision + 1, updated_at_ns = ?{where}",
-                (time.time_ns(),),
-            )
-        else:
-            con.execute(f"UPDATE app_state SET state_revision = state_revision + 1{where}")
+        """Best-effort bump of host app_state.state_revision, preserving all host columns."""
+        try:
+            now_ns = time.time_ns()
+            cols = {str(row[1]) for row in con.execute("PRAGMA table_info(app_state)")}
+            if not cols:
+                con.execute(HOST_APP_STATE_DDL)
+                cols = set(HOST_APP_STATE_COLS)
+            if "state_revision" not in cols:
+                return
+            where = " WHERE id = 1" if "id" in cols else ""
+            if "updated_at_ns" in cols:
+                cur = con.execute(
+                    f"UPDATE app_state SET state_revision = state_revision + 1, updated_at_ns = ?{where}",
+                    (now_ns,),
+                )
+            else:
+                cur = con.execute(f"UPDATE app_state SET state_revision = state_revision + 1{where}")
+            if cur.rowcount == 0 and "id" in cols:
+                if HOST_APP_STATE_COLS.issubset(cols):
+                    con.execute(
+                        "INSERT OR IGNORE INTO app_state ("
+                        "id, state_json, state_revision, updated_at_ns, "
+                        "last_actor_kind, last_actor_id, last_actor_label, last_tool"
+                        ") VALUES (1, '{}', 1, ?, 'system', 'host', 'Host', '')",
+                        (now_ns,),
+                    )
+                elif {"state_json", "updated_at_ns"}.issubset(cols):
+                    con.execute(
+                        "INSERT OR IGNORE INTO app_state (id, state_json, state_revision, updated_at_ns) "
+                        "VALUES (1, '{}', 1, ?)",
+                        (now_ns,),
+                    )
+                else:
+                    return
+                if "updated_at_ns" in cols:
+                    con.execute(
+                        "UPDATE app_state SET state_revision = state_revision + 1, updated_at_ns = ? WHERE id = 1",
+                        (now_ns,),
+                    )
+                else:
+                    con.execute("UPDATE app_state SET state_revision = state_revision + 1 WHERE id = 1")
+        except (sqlite3.Error, OSError, ValueError, RuntimeError):
+            pass
+
+    def bump_host_state_revision(self) -> None:
+        """Best-effort standalone bump of host app_state.state_revision for file-only mutations."""
+        try:
+            with self.write() as con:
+                self._bump_host_state_revision(con)
+        except (sqlite3.Error, OSError, ValueError, RuntimeError):
+            pass
 
     def log(self, con, actor: str, tool: str, summary: str, flow_id: str = "") -> None:
         """Record activity and bump the session and host revisions so the Canvas notices."""

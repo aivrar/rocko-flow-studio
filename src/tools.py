@@ -5,17 +5,22 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import tempfile
 
 if __package__:
     from . import compiler, engine
-    from .storage import AppError, Store, check_revision, new_id
+    from .storage import (
+        AppError, Store, check_revision, cleanup_stale_temp_files, evict_page_cache, new_id,
+    )
     from .templates import TEMPLATES, seed_flow
     from .validation import APP_DIR, resolve_export_path, validate
 else:
     import compiler
     import engine
-    from storage import AppError, Store, check_revision, new_id
+    from storage import (
+        AppError, Store, check_revision, cleanup_stale_temp_files, evict_page_cache, new_id,
+    )
     from templates import TEMPLATES, seed_flow
     from validation import APP_DIR, resolve_export_path, validate
 
@@ -23,6 +28,8 @@ MANIFEST = json.loads((APP_DIR / "rocko-app.json").read_text(encoding="utf-8"))
 SPECS = {tool["name"]: tool for tool in MANIFEST["tools"]}
 RESULT_BUDGET = 35_000
 STEP_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}\Z")
+_ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 TOOLS = {}
 
 
@@ -31,12 +38,27 @@ def tool(function):
     return function
 
 
+def sanitize_text(value: object, max_len: int = 500) -> str:
+    """Strip ANSI escape sequences and C0/DEL control characters from error/external text."""
+    cleaned = _ANSI_RE.sub("", str(value))
+    cleaned = _CTRL_RE.sub("", cleaned)
+    return cleaned[:max_len]
+
+
+def worst_case_json_bytes(value) -> int:
+    """Worst-case UTF-8 byte length across both ASCII-escaped and raw UTF-8 JSON."""
+    return max(
+        len(json.dumps(value, ensure_ascii=True).encode("utf-8", "replace")),
+        len(json.dumps(value, ensure_ascii=False).encode("utf-8", "replace")),
+    )
+
+
 def encode(value) -> bytes:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace")
 
 
 def error(code, message, current_revision=None) -> dict:
-    result = {"ok": False, "error": {"code": code, "message": str(message)[:500]}}
+    result = {"ok": False, "error": {"code": code, "message": sanitize_text(message, 500)}}
     if current_revision is not None:
         result["current_revision"] = current_revision
     return result
@@ -45,7 +67,7 @@ def error(code, message, current_revision=None) -> dict:
 def fit(result: dict, limit: int = RESULT_BUDGET) -> dict:
     """Page collections without corrupting identifiers, schedules or file contents."""
     def over_budget():
-        return len(json.dumps(result, ensure_ascii=False).encode("utf-8", "replace")) > limit
+        return worst_case_json_bytes(result) > limit
 
     if not over_budget():
         return result
@@ -58,13 +80,22 @@ def fit(result: dict, limit: int = RESULT_BUDGET) -> dict:
             for row in rows:
                 if len(row[field]) > 32:
                     row[field] = row[field][:29] + "..."
+    if result.get("simulated") and over_budget():
+        for max_len in (32, 16, 8, 4):
+            if not over_budget():
+                break
+            for row in result.get("steps", []):
+                if len(row.get("name", "")) > max_len:
+                    row["name"] = row["name"][: max_len - 1] + "…"
+                if len(row.get("output", "")) > max_len:
+                    row["output"] = row["output"][: max_len - 1] + "…"
     while over_budget():
-        candidates = [(len(encode(v)), k) for k, v in result.items()
+        candidates = [(worst_case_json_bytes(v), k) for k, v in result.items()
                       if isinstance(v, list) and len(v) > 1 and k not in
                       ("waves", "critical_path", "run_steps") and not (k == "steps" and result.get("simulated"))]
         issues = result.get("validation", {}).get("issues", [])
         if len(issues) > 1:
-            candidates.append((len(encode(issues)), "validation"))
+            candidates.append((worst_case_json_bytes(issues), "validation"))
         if not candidates:
             return error("response.large", "Response exceeds the bridge limit. Page through it instead.")
         key = max(candidates)[1]
@@ -402,16 +433,25 @@ def export_mermaid(store, args):
     if args.get("write_file", False):
         default = f"{flow['id']}.mmd"
         target = resolve_export_path(store.data_dir, args.get("file_path", default))
+        try:
+            if stat.S_ISLNK(os.lstat(target).st_mode):
+                raise AppError("path.denied", "Export paths cannot contain links or junctions.")
+        except FileNotFoundError:
+            pass
         if target.exists() and not args.get("overwrite", False):
             raise AppError("path.exists", "That file already exists. Pass overwrite: true to replace it.")
         body = f"```mermaid\n{text}```\n" if target.suffix.lower() == ".md" else text
         temp = None
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
+            cleanup_stale_temp_files(target.parent)
             with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, suffix=".tmp",
                                              encoding="utf-8", newline="\n", delete=False) as out:
                 temp = out.name
                 out.write(body)
+                out.flush()
+                os.fsync(out.fileno())
+                evict_page_cache(out.fileno())
             if args.get("overwrite", False):
                 os.replace(temp, target)
             elif os.name == "nt":
@@ -425,6 +465,7 @@ def export_mermaid(store, args):
         finally:
             if temp and os.path.exists(temp):
                 os.unlink(temp)
+        store.bump_host_state_revision()
         written, path = True, str(target)
     return {"flow_id": flow["id"], "revision": flow["revision"], "mermaid": text,
             "written": written, "path": path}

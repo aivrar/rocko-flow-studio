@@ -146,12 +146,15 @@ def compile_workflow(flow, *, owner="", worker="", reviewer="", review_mode="fin
             },
             "workloads": build(limit),
         }
-        size = len(json.dumps(spec, ensure_ascii=False, separators=(",", ":")).encode())
+        size = max(
+            len(json.dumps(spec, ensure_ascii=True, separators=(",", ":")).encode("utf-8", "replace")),
+            len(json.dumps(spec, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace")),
+        )
         if size <= SPEC_BYTE_BUDGET:
             break
-        if limit <= 80:
+        if limit <= 16:
             raise ValueError("The compiled spec is too large to return; split the flow.")
-        limit = max(80, limit * 2 // 3)
+        limit = max(16, limit * 2 // 3)
 
     warnings = []
     if missing:

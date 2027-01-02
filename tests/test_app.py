@@ -94,7 +94,7 @@ def walk(schema, depth=0):
 
 def test_manifest_contract():
     assert (ROOT / "rocko-app.json").stat().st_size < 65_536
-    assert MANIFEST["app_id"] == "rocko-flow-studio" and MANIFEST["version"] == "0.1.1"
+    assert MANIFEST["app_id"] == "rocko-flow-studio" and MANIFEST["version"] == "0.1.2"
     assert MANIFEST["tier"] == 2 and MANIFEST["isolate_from_shared"] is True
     assert MANIFEST["uses_rocko_components"] == []
     assert MANIFEST["python"] == {"version": "3.14.7", "entrypoint": "src/main.py",
@@ -441,7 +441,7 @@ def test_activity_is_bounded(call, data_dir):
 
 def test_preflight(call):
     result = ok(call("preflight"))
-    assert result["ready"] and result["journal_mode"] == "wal" and result["version"] == "0.1.1"
+    assert result["ready"] and result["journal_mode"] == "wal" and result["version"] == "0.1.2"
     assert result["templates"] == sorted(TEMPLATES)
 
 

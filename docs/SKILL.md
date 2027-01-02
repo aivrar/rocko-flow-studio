@@ -35,7 +35,7 @@ Never pass one where the other is expected.
 | `edge_connect` | Yes | No | Yes | **Yes** | No |
 | `dry_run_simulate` | No | Adds a `simulated` receipt | Yes | No | No |
 | `run_record` | No | Adds a receipt | Yes | No | No |
-| `export_mermaid` | No | No | No | No | Only with `write_file: true` |
+| `export_mermaid` | No | No | No | No | Only with `write_file: true` (also bumps host `state_revision`) |
 
 The very first call on a fresh install also creates the database and seeds "Release QA & Publish Pipeline" (`flow-release-qa`).
 

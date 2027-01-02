@@ -2,7 +2,7 @@
   "schema_version": 1,
   "app_id": "rocko-flow-studio",
   "name": "Rocko Flow Studio",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Design DAG workflows and runbooks, validate and dry-run them, and compile them into Agent Rocko workflows.",
   "tier": 2,
   "uses_rocko_components": [],

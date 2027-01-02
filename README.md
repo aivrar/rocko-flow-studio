@@ -61,6 +61,8 @@ python -m pytest -q
 
 On Windows, keep the checkout off C: if you want the file-export tests to run; exports to C: are refused by design.
 
+See [CHANGELOG.md](CHANGELOG.md) for release notes.
+
 ## License
 
 MIT. Copyright 2026 aivrar.
